@@ -552,7 +552,7 @@ static CYIPAItem *CYIPAParseAtPath(NSString *path, NSString *iconDirectory, NSEr
     });
 }
 
-- (void)deleteItem:(CYIPAItem *)item error:(NSError **)error
+- (BOOL)deleteItem:(CYIPAItem *)item error:(NSError **)error
 {
     if (!item) {
         if (error) *error = CYIPAError(@"No IPA selected.");
