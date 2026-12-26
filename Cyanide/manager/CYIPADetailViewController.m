@@ -190,7 +190,7 @@
     config.text = @"Delete IPA";
     config.textProperties.color = UIColor.systemRedColor;
     config.textProperties.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightSemibold];
-    config.textProperties.alignment = UIContentViewAlignmentCenter;
+    config.textProperties.alignment = UIListContentTextAlignmentCenter;
     cell.contentConfiguration = config;
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     return cell;
