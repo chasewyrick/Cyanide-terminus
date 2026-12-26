@@ -406,6 +406,7 @@ static NSString *CYTrimmed(id value)
 {
     for (CYSileoSource *source in [self.mSources copy]) {
         NSString *urlString = [source.urlString copy];
+        NSString *sourceName = [source.name copy];
         NSString *cachePath = [self indexCachePathForURL:urlString];
         __weak typeof(self) weakSelf = self;
         dispatch_async(self.workQueue, ^{
@@ -413,10 +414,6 @@ static NSString *CYTrimmed(id value)
             if (data.length == 0) return;
             NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
             if (text.length == 0 || ![text containsString:@"Package:"]) return;
-            NSString *sourceName = nil;
-            for (CYSileoSource *s in weakSelf.mSources) {
-                if ([s.urlString isEqualToString:urlString]) { sourceName = s.name; break; }
-            }
             NSArray<CYSileoPackage *> *packages = CYParseIndex(text, urlString, sourceName ?: @"Repository");
             if (packages.count == 0) return;
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -718,6 +715,7 @@ static NSString *CYTrimmed(id value)
     [self postChange];
 
     NSString *base = [source.urlString copy];
+    NSString *fallbackName = [source.name copy];
     __weak typeof(self) weakSelf = self;
     dispatch_async(self.workQueue, ^{
         CYSileoStore *strongSelf = weakSelf;
@@ -779,7 +777,7 @@ static NSString *CYTrimmed(id value)
             NSString *origin = CYTrimmed(release[@"Origin"]);
             if (label.length) resolvedName = label;
             else if (origin.length) resolvedName = origin;
-            packages = CYParseIndex(indexText, base, resolvedName ?: source.name);
+            packages = CYParseIndex(indexText, base, resolvedName ?: fallbackName);
             if (packages.count == 0) failure = CYMakeError(@"The package index is empty or could not be parsed.");
         }
 
