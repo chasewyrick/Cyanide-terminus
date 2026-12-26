@@ -9,6 +9,7 @@
 #import <dlfcn.h>
 #import <errno.h>
 #import <fcntl.h>
+#import <limits.h>
 #import <ImageIO/ImageIO.h>
 #import <sys/stat.h>
 #import <unistd.h>
@@ -331,6 +332,287 @@ static NSData *sbl_decode_xz_data(NSData *input, NSProgress *progress, NSError *
         sbl_set_error(error, 17, @"data.tar.xz could not be decompressed.");
         return nil;
     }
+    return out;
+}
+
+#pragma mark - Decompressors shared with the package manager
+
+// gzip / zlib stream with no declared output size (Packages.gz, control.tar.gz).
+// Expands in slices and refuses anything past maxOutput so a hostile index or
+// archive cannot exhaust memory.
+NSData * _Nullable SBLDecompressGzip(NSData *input, NSUInteger maxOutput, NSError **error)
+{
+    if (input.length == 0) return [NSData data];
+    z_stream stream;
+    memset(&stream, 0, sizeof(stream));
+    if (inflateInit2(&stream, MAX_WBITS + 16) != Z_OK) {
+        sbl_set_error(error, 60, @"Could not initialize the gzip decoder.");
+        return nil;
+    }
+    NSMutableData *out = [NSMutableData data];
+    uint8_t buffer[64 * 1024];
+    const uint8_t *inBytes = input.bytes;
+    NSUInteger inLength = input.length;
+    NSUInteger inOffset = 0;
+    int rc = Z_OK;
+    for (;;) {
+        if (stream.avail_in == 0 && inOffset < inLength) {
+            NSUInteger chunk = MIN(inLength - inOffset, (NSUInteger)(64 * 1024 * 1024));
+            stream.next_in = (Bytef *)(inBytes + inOffset);
+            stream.avail_in = (uInt)chunk;
+            inOffset += chunk;
+        }
+        stream.next_out = buffer;
+        stream.avail_out = sizeof(buffer);
+        rc = inflate(&stream, Z_NO_FLUSH);
+        NSUInteger produced = sizeof(buffer) - stream.avail_out;
+        if (produced > 0) {
+            if (out.length + produced > maxOutput) {
+                inflateEnd(&stream);
+                sbl_set_error(error, 61, @"Compressed data expands past the allowed size.");
+                return nil;
+            }
+            [out appendBytes:buffer length:produced];
+        }
+        if (rc == Z_STREAM_END) break;
+        if (rc != Z_OK) break;
+        if (stream.avail_in == 0 && inOffset >= inLength && produced == 0) break;
+    }
+    inflateEnd(&stream);
+    if (rc != Z_STREAM_END) {
+        sbl_set_error(error, 62, @"Compressed gzip data is invalid or truncated.");
+        return nil;
+    }
+    return out;
+}
+
+// xz (alone == NO) and legacy LZMA_ALONE (alone == YES) through liblzma, which
+// iOS ships in the shared cache and is opened with dlopen like the xz path above.
+static NSData *sbl_lzma_decode_stream(NSData *input, BOOL alone, NSUInteger maxOutput,
+                                      NSProgress *progress, NSError **error)
+{
+    if (sbl_cancelled(progress, error)) return nil;
+    if (input.length == 0) return [NSData data];
+
+    void *lib = sbl_dlopen_liblzma();
+    if (!lib) {
+        sbl_set_error(error, 63, @"liblzma is not available on this device, so xz/lzma data cannot be read.");
+        return nil;
+    }
+    sbl_lzma_stream_decoder pDecoder = (sbl_lzma_stream_decoder)dlsym(lib, "lzma_stream_decoder");
+    sbl_lzma_ret (*pAlone)(sbl_lzma_stream *, uint64_t) =
+        (sbl_lzma_ret (*)(sbl_lzma_stream *, uint64_t))dlsym(lib, "lzma_alone_decoder");
+    sbl_lzma_code pCode = (sbl_lzma_code)dlsym(lib, "lzma_code");
+    sbl_lzma_end pEnd = (sbl_lzma_end)dlsym(lib, "lzma_end");
+    if (!pCode || !pEnd || (alone ? !pAlone : !pDecoder)) {
+        dlclose(lib);
+        sbl_set_error(error, 64, @"Could not load liblzma decoder symbols.");
+        return nil;
+    }
+
+    sbl_lzma_stream stream;
+    memset(&stream, 0, sizeof(stream));
+    stream.next_in = input.bytes;
+    stream.avail_in = input.length;
+    sbl_lzma_ret rc = alone ? pAlone(&stream, kSBLXZMemLimit) : pDecoder(&stream, kSBLXZMemLimit, 0);
+    if (rc != SBL_LZMA_OK) {
+        dlclose(lib);
+        sbl_set_error(error, 65, @"Could not initialize the xz/lzma decoder.");
+        return nil;
+    }
+
+    NSMutableData *out = [NSMutableData data];
+    uint8_t buffer[256 * 1024];
+    do {
+        if (sbl_cancelled(progress, error)) {
+            pEnd(&stream);
+            dlclose(lib);
+            return nil;
+        }
+        stream.next_out = buffer;
+        stream.avail_out = sizeof(buffer);
+        rc = pCode(&stream, SBL_LZMA_FINISH);
+        NSUInteger produced = sizeof(buffer) - stream.avail_out;
+        if (produced > 0) {
+            if (out.length + produced > maxOutput) {
+                pEnd(&stream);
+                dlclose(lib);
+                sbl_set_error(error, 66, @"Compressed data expands past the allowed size.");
+                return nil;
+            }
+            [out appendBytes:buffer length:produced];
+        }
+    } while (rc == SBL_LZMA_OK);
+
+    pEnd(&stream);
+    dlclose(lib);
+    if (rc != SBL_LZMA_STREAM_END) {
+        sbl_set_error(error, 67, @"Compressed xz/lzma data is invalid or truncated.");
+        return nil;
+    }
+    return out;
+}
+
+NSData * _Nullable SBLDecompressXZ(NSData *input, NSUInteger maxOutput, NSError **error)
+{
+    return sbl_lzma_decode_stream(input, NO, maxOutput, nil, error);
+}
+
+NSData * _Nullable SBLDecompressLZMA(NSData *input, NSUInteger maxOutput, NSError **error)
+{
+    return sbl_lzma_decode_stream(input, YES, maxOutput, nil, error);
+}
+
+// libbz2 low-level stream layout (bzip2 1.0.x). Declared locally so the file
+// can open the library with dlopen and keep building against SDKs without the
+// header; the layout has been stable since bzip2 1.0.
+typedef struct {
+    char *next_in;
+    unsigned int avail_in;
+    unsigned int total_in_lo32;
+    unsigned int total_in_hi32;
+    char *next_out;
+    unsigned int avail_out;
+    unsigned int total_out_lo32;
+    unsigned int total_out_hi32;
+    void *state;
+    void *(*bzalloc)(void *, int, int);
+    void (*bzfree)(void *, void *);
+    void *opaque;
+} sbl_bz_stream;
+typedef int (*sbl_bz_decompress_init)(sbl_bz_stream *, int, int);
+typedef int (*sbl_bz_decompress)(sbl_bz_stream *);
+typedef int (*sbl_bz_decompress_end)(sbl_bz_stream *);
+
+NSData * _Nullable SBLDecompressBzip2(NSData *input, NSUInteger maxOutput, NSError **error)
+{
+    if (input.length == 0) return [NSData data];
+    const char *paths[] = {
+        "/usr/lib/libbz2.1.0.dylib",
+        "/usr/lib/libbz2.dylib",
+        "libbz2.1.0.dylib",
+        "libbz2.dylib",
+    };
+    void *lib = NULL;
+    for (NSUInteger i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        lib = dlopen(paths[i], RTLD_LAZY);
+        if (lib) break;
+    }
+    if (!lib) {
+        sbl_set_error(error, 68, @"libbz2 is not available on this device, so bzip2 data cannot be read.");
+        return nil;
+    }
+    sbl_bz_decompress_init pInit = (sbl_bz_decompress_init)dlsym(lib, "BZ2_bzDecompressInit");
+    sbl_bz_decompress pDec = (sbl_bz_decompress)dlsym(lib, "BZ2_bzDecompress");
+    sbl_bz_decompress_end pEnd = (sbl_bz_decompress_end)dlsym(lib, "BZ2_bzDecompressEnd");
+    if (!pInit || !pDec || !pEnd || input.length > UINT_MAX) {
+        dlclose(lib);
+        sbl_set_error(error, 69, @"Could not load the bzip2 decoder.");
+        return nil;
+    }
+
+    sbl_bz_stream stream;
+    memset(&stream, 0, sizeof(stream));
+    stream.next_in = (char *)input.bytes;
+    stream.avail_in = (unsigned int)input.length;
+    if (pInit(&stream, 0, 0) != 0) {
+        dlclose(lib);
+        sbl_set_error(error, 70, @"Could not initialize the bzip2 decoder.");
+        return nil;
+    }
+
+    NSMutableData *out = [NSMutableData data];
+    uint8_t buffer[256 * 1024];
+    int rc = 0;
+    BOOL failed = NO;
+    for (;;) {
+        stream.next_out = (char *)buffer;
+        stream.avail_out = sizeof(buffer);
+        rc = pDec(&stream);
+        NSUInteger produced = sizeof(buffer) - stream.avail_out;
+        if (produced > 0) {
+            if (out.length + produced > maxOutput) {
+                sbl_set_error(error, 71, @"Compressed data expands past the allowed size.");
+                failed = YES;
+                break;
+            }
+            [out appendBytes:buffer length:produced];
+        }
+        if (rc == 4) break;          // BZ_STREAM_END
+        if (rc != 0) {               // BZ_OK is 0; anything else is an error
+            sbl_set_error(error, 72, @"Compressed bzip2 data is invalid.");
+            failed = YES;
+            break;
+        }
+        if (produced == 0 && stream.avail_in == 0) {
+            sbl_set_error(error, 73, @"Compressed bzip2 data is truncated.");
+            failed = YES;
+            break;
+        }
+    }
+    pEnd(&stream);
+    dlclose(lib);
+    if (failed || rc != 4) return nil;
+    return out;
+}
+
+// zstd through the system libzstd when present. Only frames that declare their
+// content size are accepted (dpkg, zstd CLI and repo index tools write it).
+typedef unsigned long long (*sbl_zstd_get_frame_content_size)(const void *, size_t);
+typedef size_t (*sbl_zstd_decompress)(void *, size_t, const void *, size_t);
+typedef unsigned (*sbl_zstd_is_error)(size_t);
+typedef const char *(*sbl_zstd_get_error_name)(size_t);
+
+NSData * _Nullable SBLDecompressZstd(NSData *input, NSUInteger maxOutput, NSError **error)
+{
+    if (input.length == 0) return [NSData data];
+    const char *paths[] = {
+        "/usr/lib/libzstd.1.dylib",
+        "/usr/lib/libzstd.dylib",
+        "libzstd.1.dylib",
+        "libzstd.dylib",
+    };
+    void *lib = NULL;
+    for (NSUInteger i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        lib = dlopen(paths[i], RTLD_LAZY);
+        if (lib) break;
+    }
+    if (!lib) {
+        sbl_set_error(error, 74, @"libzstd is not available on this device, so zstd-compressed data cannot be read.");
+        return nil;
+    }
+    sbl_zstd_get_frame_content_size pGetSize =
+        (sbl_zstd_get_frame_content_size)dlsym(lib, "ZSTD_getFrameContentSize");
+    sbl_zstd_decompress pDecompress = (sbl_zstd_decompress)dlsym(lib, "ZSTD_decompress");
+    sbl_zstd_is_error pIsError = (sbl_zstd_is_error)dlsym(lib, "ZSTD_isError");
+    if (!pGetSize || !pDecompress || !pIsError) {
+        dlclose(lib);
+        sbl_set_error(error, 75, @"Could not load the zstd decoder.");
+        return nil;
+    }
+    unsigned long long frameSize = pGetSize(input.bytes, input.length);
+    // ZSTD_CONTENTSIZE_ERROR = (0ULL - 2), ZSTD_CONTENTSIZE_UNKNOWN = (0ULL - 1)
+    if (frameSize >= (unsigned long long)-2) {
+        dlclose(lib);
+        sbl_set_error(error, 76, frameSize == (unsigned long long)-2
+                      ? @"This is not a valid zstd frame."
+                      : @"This zstd frame does not declare its decompressed size.");
+        return nil;
+    }
+    if (frameSize > (unsigned long long)maxOutput) {
+        dlclose(lib);
+        sbl_set_error(error, 77, @"Compressed data expands past the allowed size.");
+        return nil;
+    }
+    NSMutableData *out = [NSMutableData dataWithLength:(NSUInteger)frameSize];
+    size_t got = pDecompress(out.mutableBytes, out.length, input.bytes, input.length);
+    if (pIsError(got)) {
+        dlclose(lib);
+        sbl_set_error(error, 78, @"Compressed zstd data is invalid.");
+        return nil;
+    }
+    dlclose(lib);
+    out.length = (NSUInteger)got;
     return out;
 }
 
@@ -876,7 +1158,27 @@ static BOOL sbl_extract_deb(NSData *deb, NSString *destination, NSProgress *prog
         return tar ? sbl_extract_tar(tar, destination, progress, error) : NO;
     }
 
-    sbl_set_error(error, 41, @"This deb does not contain data.tar, data.tar.gz, or data.tar.xz. data.tar.zst is not supported yet.");
+    // Legacy LZMA_ALONE payloads (dpkg's long-time default, still what most
+    // Cydia/Sileo repos serve), bzip2 and zstd payloads.
+    NSData *dataTarLzma = sbl_data_for_ar_member(deb, @"data.tar.lzma");
+    if (dataTarLzma) {
+        NSData *tar = sbl_lzma_decode_stream(dataTarLzma, YES, (NSUInteger)kSBLMaxTotalBytes, progress, error);
+        return tar ? sbl_extract_tar(tar, destination, progress, error) : NO;
+    }
+
+    NSData *dataTarBz2 = sbl_data_for_ar_member(deb, @"data.tar.bz2");
+    if (dataTarBz2) {
+        NSData *tar = SBLDecompressBzip2(dataTarBz2, (NSUInteger)kSBLMaxTotalBytes, error);
+        return tar ? sbl_extract_tar(tar, destination, progress, error) : NO;
+    }
+
+    NSData *dataTarZst = sbl_data_for_ar_member(deb, @"data.tar.zst");
+    if (dataTarZst) {
+        NSData *tar = SBLDecompressZstd(dataTarZst, (NSUInteger)kSBLMaxTotalBytes, error);
+        return tar ? sbl_extract_tar(tar, destination, progress, error) : NO;
+    }
+
+    sbl_set_error(error, 41, @"This deb does not contain a supported data archive (data.tar, .gz, .xz, .lzma, .bz2 or .zst).");
     return NO;
 }
 
@@ -1018,4 +1320,147 @@ BOOL SBLExtractArchiveToDirectoryWithProgress(NSURL *url, NSString *destination,
 BOOL SBLExtractArchiveToDirectory(NSURL *url, NSString *destination, NSError **error)
 {
     return SBLExtractArchiveToDirectoryWithProgress(url, destination, nil, error);
+}
+
+#pragma mark - Deb control metadata
+
+// Returns the payload of the regular file named `wanted` ("control") from an
+// uncompressed tar archive. Handles ustar prefixes, GNU 'L' long names and pax
+// 'x' path records the same way sbl_extract_tar does.
+static NSData *sbl_tar_file_data(NSData *tar, NSString *wanted)
+{
+    if (tar.length < 512 || wanted.length == 0) return nil;
+    const uint8_t *b = tar.bytes;
+    NSUInteger len = tar.length;
+    NSUInteger p = 0;
+    NSString *pendingLongName = nil;
+    while (p + 512 <= len) {
+        const uint8_t *h = b + p;
+        BOOL empty = YES;
+        for (NSUInteger i = 0; i < 512; i++) {
+            if (h[i] != 0) { empty = NO; break; }
+        }
+        if (empty) break;
+        NSString *name = [[NSString alloc] initWithBytes:h length:100 encoding:NSUTF8StringEncoding];
+        name = [[name componentsSeparatedByString:@"\0"] firstObject];
+        NSString *prefix = [[NSString alloc] initWithBytes:h + 345 length:155 encoding:NSUTF8StringEncoding];
+        prefix = [[prefix componentsSeparatedByString:@"\0"] firstObject];
+        if (prefix.length > 0) name = [prefix stringByAppendingPathComponent:name ?: @""];
+        char sizeBuf[13] = {0};
+        memcpy(sizeBuf, h + 124, 12);
+        NSUInteger size = (NSUInteger)strtoull(sizeBuf, NULL, 8);
+        char type = h[156];
+        NSUInteger dataOff = p + 512;
+        if (size > len - dataOff) return nil;
+        NSUInteger next = dataOff + ((size + 511) & ~((NSUInteger)511));
+        if (next > len) return nil;
+        if (type == 'L' || type == 'x') {
+            if (size > kSBLMaxTarPathRecordBytes) return nil;
+            NSString *longName = type == 'L' ? sbl_tar_gnu_long_name(b + dataOff, size)
+                                             : sbl_tar_pax_path(b + dataOff, size);
+            if (type == 'L' && !longName) return nil;
+            if (longName) pendingLongName = longName;
+            p = next;
+            continue;
+        }
+        if (type != 'K' && type != 'g' && pendingLongName) {
+            name = pendingLongName;
+            pendingLongName = nil;
+        }
+        if (type == '0' || type == '\0') {
+            NSString *bare = name ?: @"";
+            while ([bare hasPrefix:@"./"]) bare = [bare substringFromIndex:2];
+            if ([bare isEqualToString:wanted]) {
+                return [NSData dataWithBytes:b + dataOff length:size];
+            }
+        }
+        p = next;
+    }
+    return nil;
+}
+
+static NSData *sbl_read_deb_file(NSURL *url, NSError **error)
+{
+    if (!url.isFileURL) {
+        sbl_set_error(error, 80, @"Only local .deb files can be read.");
+        return nil;
+    }
+    int fd = open(url.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) {
+        sbl_set_error(error, 81, @"The .deb file could not be opened.");
+        return nil;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+        (uint64_t)st.st_size > SBLMaxArchiveInputBytes) {
+        close(fd);
+        sbl_set_error(error, 82, @"The .deb file is empty or larger than 256 MB.");
+        return nil;
+    }
+    NSMutableData *data = [NSMutableData dataWithCapacity:(NSUInteger)st.st_size];
+    uint8_t chunk[1 << 16];
+    uint64_t total = 0;
+    for (;;) {
+        ssize_t got = read(fd, chunk, sizeof(chunk));
+        if (got < 0 && errno == EINTR) continue;
+        if (got < 0) { close(fd); sbl_set_error(error, 83, @"The .deb file could not be read."); return nil; }
+        if (got == 0) break;
+        if (total + (uint64_t)got > SBLMaxArchiveInputBytes) {
+            close(fd);
+            sbl_set_error(error, 82, @"The .deb file is larger than 256 MB.");
+            return nil;
+        }
+        [data appendBytes:chunk length:(NSUInteger)got];
+        total += (uint64_t)got;
+    }
+    close(fd);
+    if (data.length == 0 || data.length < 8 || memcmp(data.bytes, "!<arch>\n", 8) != 0) {
+        sbl_set_error(error, 84, @"This file is not a Debian package (.deb).");
+        return nil;
+    }
+    return data;
+}
+
+NSString * _Nullable SBLDebControlText(NSURL *url, NSError **error)
+{
+    NSData *deb = sbl_read_deb_file(url, error);
+    if (!deb) return nil;
+
+    NSData *controlTar = nil;
+    NSData *controlTarGz = sbl_data_for_ar_member(deb, @"control.tar.gz");
+    if (controlTarGz) controlTar = SBLDecompressGzip(controlTarGz, (NSUInteger)kSBLMaxTotalBytes, error);
+    if (!controlTar) {
+        NSData *controlTarXz = sbl_data_for_ar_member(deb, @"control.tar.xz");
+        if (controlTarXz) controlTar = sbl_lzma_decode_stream(controlTarXz, NO, (NSUInteger)kSBLMaxTotalBytes, nil, error);
+    }
+    if (!controlTar) {
+        NSData *controlTarLzma = sbl_data_for_ar_member(deb, @"control.tar.lzma");
+        if (controlTarLzma) controlTar = sbl_lzma_decode_stream(controlTarLzma, YES, (NSUInteger)kSBLMaxTotalBytes, nil, error);
+    }
+    if (!controlTar) {
+        NSData *controlTarBz2 = sbl_data_for_ar_member(deb, @"control.tar.bz2");
+        if (controlTarBz2) controlTar = SBLDecompressBzip2(controlTarBz2, (NSUInteger)kSBLMaxTotalBytes, error);
+    }
+    if (!controlTar) {
+        NSData *controlTarZst = sbl_data_for_ar_member(deb, @"control.tar.zst");
+        if (controlTarZst) controlTar = SBLDecompressZstd(controlTarZst, (NSUInteger)kSBLMaxTotalBytes, error);
+    }
+    if (!controlTar) controlTar = sbl_data_for_ar_member(deb, @"control.tar");
+    if (!controlTar) {
+        if (error && !*error) sbl_set_error(error, 85, @"The deb has no readable control archive.");
+        return nil;
+    }
+
+    NSData *control = sbl_tar_file_data(controlTar, @"control");
+    if (!control) {
+        sbl_set_error(error, 86, @"The deb's control archive does not contain a control file.");
+        return nil;
+    }
+    NSString *text = [[NSString alloc] initWithData:control encoding:NSUTF8StringEncoding];
+    if (!text) text = [[NSString alloc] initWithData:control encoding:NSISOLatin1StringEncoding];
+    if (text.length == 0) {
+        sbl_set_error(error, 87, @"The deb's control file is empty.");
+        return nil;
+    }
+    return text;
 }

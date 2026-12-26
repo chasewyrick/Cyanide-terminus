@@ -6,6 +6,7 @@
 #import "HomeViewController.h"
 #import "../Localization/CyanideLanguage.h"
 #import "SourcesViewController.h"
+#import "../manager/CYSileoViewController.h"
 #import "../SettingsViewController.h"
 #import "../tweaks/RepoTweaks.h"
 #import "../tweaks/remote_objc.h"
@@ -278,6 +279,11 @@ static const CGFloat kMargin = 20.0;
 
 - (UIView *)buildQuickActions
 {
+    UIStackView *column = [[UIStackView alloc] init];
+    column.axis = UILayoutConstraintAxisVertical;
+    column.spacing = 12.0;
+    column.alignment = UIStackViewAlignmentFill;
+
     UIStackView *row = [[UIStackView alloc] init];
     row.axis = UILayoutConstraintAxisHorizontal;
     row.spacing = 12.0;
@@ -298,8 +304,16 @@ static const CGFloat kMargin = 20.0;
                                           color:UIColor.systemGrayColor
                                             sel:@selector(openSettingsTab)]];
     }
+    [column addArrangedSubview:row];
 
-    return row;
+    // Sileo/Cydia-style package manager: APT repositories, .deb packages, and
+    // an IPA library. Full-width row so its longer title never truncates.
+    [column addArrangedSubview:[self actionCard:@"Sileo / Cydia Manager"
+                                           icon:@"shippingbox.and.arrow.backward.fill"
+                                          color:UIColor.systemPurpleColor
+                                            sel:@selector(openManager)]];
+
+    return column;
 }
 
 - (UIView *)actionCard:(NSString *)title icon:(NSString *)iconName color:(UIColor *)color sel:(SEL)sel
@@ -867,6 +881,12 @@ static const CGFloat kMargin = 20.0;
 - (void)openSettingsTab
 {
     [self openTabNamed:@"Settings"];
+}
+
+- (void)openManager
+{
+    CYSileoViewController *manager = [[CYSileoViewController alloc] initWithInitialSegment:CYManagerSegmentPackages];
+    [self.navigationController pushViewController:manager animated:YES];
 }
 
 - (void)openTabNamed:(NSString *)title

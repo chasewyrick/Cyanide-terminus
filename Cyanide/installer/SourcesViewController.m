@@ -13,6 +13,7 @@
 #import "PackageDetailViewController.h"
 #import "PackageQueue.h"
 #import "../SettingsViewController.h"
+#import "../manager/CYSileoViewController.h"
 #import "../tweaks/RepoTweaks.h"
 #import "../tweaks/QuickLoader.h"
 #import "MainTabBarController.h"
@@ -27,7 +28,8 @@ static NSString * const kSourcePkgCellID   = @"SourcePkgCell";
 static NSString * const kCategoryCellID    = @"CategoryCell";
 
 typedef NS_ENUM(NSInteger, SourcesSection) {
-    SourcesSectionRepos = 0,
+    SourcesSectionManager = 0,
+    SourcesSectionRepos,
     SourcesSectionQuickLoader,
     SourcesSectionCategories,
     SourcesSectionDeveloper,
@@ -590,6 +592,7 @@ static UIColor *category_color(NSString *cat)
 
 - (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section
 {
+    if (section == SourcesSectionManager) return nil;
     if (section == SourcesSectionRepos) return self.urls.count > 0 ? CYSectionHeaderView(@"Repositories") : nil;
     if (section == SourcesSectionQuickLoader) return CYSectionHeaderView(@"QuickLoader");
     if (section == SourcesSectionCategories) return self.categories.count > 0 ? CYSectionHeaderView(@"Categories") : nil;
@@ -598,6 +601,7 @@ static UIColor *category_color(NSString *cat)
 
 - (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section
 {
+    if (section == SourcesSectionManager) return 0.0;
     if (section == SourcesSectionRepos && self.urls.count == 0) return 0.0;
     if (section == SourcesSectionCategories && self.categories.count == 0) return 0.0;
     return 46.0;
@@ -605,6 +609,9 @@ static UIColor *category_color(NSString *cat)
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section
 {
+    if (section == SourcesSectionManager) {
+        return @"Add Cydia/Sileo repositories, install .deb packages and manage IPAs.";
+    }
     if (section == SourcesSectionRepos) {
         if (self.urls.count == 0) return @"No sources added yet. Tap + to add an HTTPS RepoTweaks JSON URL.";
         return @"Swipe left to remove a source.";
@@ -614,10 +621,39 @@ static UIColor *category_color(NSString *cat)
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section
 {
+    if (section == SourcesSectionManager) return 1;
     if (section == SourcesSectionRepos) return (NSInteger)self.urls.count;
     if (section == SourcesSectionQuickLoader) return 1;
     if (section == SourcesSectionCategories) return (NSInteger)self.categories.count;
     return 2;
+}
+
+- (UITableViewCell *)managerCellForTableView:(UITableView *)tableView
+{
+    static NSString *kManagerCellID = @"ManagerCell";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:kManagerCellID];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:kManagerCellID];
+    }
+    UIListContentConfiguration *config = [UIListContentConfiguration subtitleCellConfiguration];
+    config.image = CYIconBadgeImage(@"shippingbox.and.arrow.backward.fill", UIColor.systemPurpleColor, 32.0);
+    config.imageProperties.reservedLayoutSize = CGSizeMake(32.0, 32.0);
+    config.imageProperties.maximumSize = CGSizeMake(32.0, 32.0);
+    config.imageToTextPadding = 12.0;
+    config.text = @"Sileo / Cydia Manager";
+    config.textProperties.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightSemibold];
+    config.secondaryText = @"APT repositories, .deb packages and an IPA library";
+    config.secondaryTextProperties.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightRegular];
+    config.secondaryTextProperties.color = [UIColor.labelColor colorWithAlphaComponent:0.55];
+    config.secondaryTextProperties.numberOfLines = 2;
+    config.textToSecondaryTextVerticalPadding = 2.0;
+    NSDirectionalEdgeInsets m = config.directionalLayoutMargins;
+    m.top = 10.0; m.bottom = 10.0;
+    config.directionalLayoutMargins = m;
+    cell.contentConfiguration = config;
+    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    cell.accessoryView = nil;
+    return cell;
 }
 
 - (UITableViewCell *)quickLoaderCellForTableView:(UITableView *)tableView
@@ -648,6 +684,7 @@ static UIColor *category_color(NSString *cat)
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath
 {
+    if (indexPath.section == SourcesSectionManager) return [self managerCellForTableView:tableView];
     if (indexPath.section == SourcesSectionQuickLoader) return [self quickLoaderCellForTableView:tableView];
     if (indexPath.section == SourcesSectionCategories) return [self categoryCellForRow:indexPath.row tableView:tableView];
     if (indexPath.section == SourcesSectionDeveloper) return [self docCellForRow:indexPath.row tableView:tableView];
@@ -695,6 +732,12 @@ static UIColor *category_color(NSString *cat)
 {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
 
+    if (indexPath.section == SourcesSectionManager) {
+        CYSileoViewController *manager = [[CYSileoViewController alloc] initWithInitialSegment:CYManagerSegmentSources];
+        [self.navigationController pushViewController:manager animated:YES];
+        return;
+    }
+
     if (indexPath.section == SourcesSectionQuickLoader) {
         [self openQuickLoader];
         return;
@@ -723,7 +766,6 @@ static UIColor *category_color(NSString *cat)
 {
     return indexPath.section == SourcesSectionRepos;
 }
-
 - (void)tableView:(UITableView *)tableView commitEditingStyle:(UITableViewCellEditingStyle)editingStyle forRowAtIndexPath:(NSIndexPath *)indexPath
 {
     if (editingStyle != UITableViewCellEditingStyleDelete) return;

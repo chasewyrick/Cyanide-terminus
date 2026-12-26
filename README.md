@@ -179,6 +179,42 @@ Under **Settings → Launch Options**:
 
 Each tweak has its own section in Settings once installed.
 
+## Package Manager (Sileo / Cydia repositories, .deb and IPA)
+
+Open **Home → Sileo / Cydia Manager**, or **Sources → Sileo / Cydia Manager** in the
+Sources tab. The manager is added on top of the existing Cyanide installer and does
+not replace the built-in tweaks or the JavaScript repository tweaks.
+
+| Tab | What it does |
+| --- | --- |
+| **Packages** | Search every package from every added repository. Shows installed and update badges. |
+| **Sources** | Add, refresh and remove Cydia/Sileo flat APT repositories (`Release` + `Packages.xz` / `.gz` / `.bz2` / `.zst` / plain `Packages`). Eight popular repositories are offered as one-tap suggestions. |
+| **Installed** | Packages installed into Cyanide's package store, plus **Import .deb** to install a local `.deb` from Files. Uninstall removes the unpacked files. |
+| **IPAs** | Import an IPA from Files, download one from a direct HTTPS link, or drop files into `Documents/Cyanide/Manager/IPAs` in the Files app. Cyanide reads the app name, bundle ID, version, build, minimum iOS version and icon from the IPA. **Install IPA…** opens the share sheet for AltStore, SideStore, ESign, Feather, TrollStore or another signing/installation app. |
+
+Installing a package downloads the `.deb` over HTTPS into
+`Documents/Cyanide/Manager/Debs`, verifies the repository's SHA-256 / SHA-1 / MD5
+checksum, reads its `control` metadata, and unpacks `data.tar` (plain, `.gz`, `.xz`,
+`.lzma`, `.bz2` or `.zst`) into Cyanide's own package store under
+`Application Support/Cyanide/Manager/Installed`.
+
+**What this does and does not do on stock iOS**
+
+- Repositories, package metadata, checksums, download, unpack, uninstall and local
+  `.deb` import all work inside Cyanide's sandbox on every iOS version Cyanide
+  supports, including iPhone 18 Pro Max (`iPhone19,2`) on iOS 27.0.1.
+- Stock iOS does not allow an app to load arbitrary third-party jailbreak tweak
+  dylibs into SpringBoard or write to a jailbreak root filesystem. Packages are
+  unpacked into Cyanide's package store; they are **not** injected into SpringBoard.
+  Cyanide's own tweaks (built in, or JavaScript from the Sources tab) remain the
+  tweaks that actually apply, using the existing DarkSword (iOS 17.0–18.7.1,
+  26.0–26.0.1) or Terminus (exact iOS 27 profiles) paths.
+- iOS does not let an app install an IPA by itself. The IPA library stores and
+  inspects IPAs and hands them to a signing or installation app through the share
+  sheet.
+- Dependencies listed in package metadata are shown on the package page but are
+  not resolved or installed automatically.
+
 ## Project status
 
 This repository is a fork of

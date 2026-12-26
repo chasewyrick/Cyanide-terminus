@@ -39,4 +39,19 @@ BOOL SBLImageFilePassesPreflight(NSString *path, uint64_t maxBytes,
 // The same pixel check for bytes already in memory.
 BOOL SBLImageDataPassesPixelPreflight(NSData *data);
 
+// Decompressors shared with the package manager. Each returns nil and fills
+// `error` when the stream is invalid, expands past `maxOutput` bytes, or the
+// system library it needs is unavailable on this device.
+NSData * _Nullable SBLDecompressGzip(NSData *input, NSUInteger maxOutput, NSError **error);
+NSData * _Nullable SBLDecompressXZ(NSData *input, NSUInteger maxOutput, NSError **error);
+NSData * _Nullable SBLDecompressLZMA(NSData *input, NSUInteger maxOutput, NSError **error);
+NSData * _Nullable SBLDecompressBzip2(NSData *input, NSUInteger maxOutput, NSError **error);
+NSData * _Nullable SBLDecompressZstd(NSData *input, NSUInteger maxOutput, NSError **error);
+
+// Reads the `control` member out of a .deb (ar container, with a gzip, xz,
+// lzma, bzip2, zstd or uncompressed control.tar) and returns its text. nil and
+// an error when the file is not a readable deb or its control archive is
+// missing or uses an unsupported compression.
+NSString * _Nullable SBLDebControlText(NSURL *url, NSError **error);
+
 NS_ASSUME_NONNULL_END
