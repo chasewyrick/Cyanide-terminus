@@ -215,6 +215,18 @@ checksum, reads its `control` metadata, and unpacks `data.tar` (plain, `.gz`, `.
 - Dependencies listed in package metadata are shown on the package page but are
   not resolved or installed automatically.
 
+**JSON files**
+
+- `Cyanide/manager/manager-sources.json` is bundled into the app and drives the
+  manager's **Suggested Repositories** list (Wyrick's Repo first, then Havoc,
+  Chariz, Packix, Dynastic, Julio Verne, ichitaso, AnthoPak, Sileo Repo and
+  ElleKit). Edit it to add, remove or reorder suggestions.
+- `https://wyrickrepo.com/cyanide-repotweaks.json` is a Cyanide RepoTweaks JSON
+  feed hosted in `chasewyrick.github.io`. Cyanide seeds it as a Sources repo and
+  it currently offers the read-only **SpringBoard Inspector** JS tweak
+  (`cyanide/tweaks/springboard_inspector.js`), which logs available SpringBoard
+  classes and RemoteCall helpers to the Log tab.
+
 ## Project status
 
 This repository is a fork of

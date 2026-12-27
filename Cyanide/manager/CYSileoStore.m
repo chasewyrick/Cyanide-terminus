@@ -299,15 +299,41 @@ static NSString *CYTrimmed(id value)
 
 + (NSArray<NSDictionary<NSString *, NSString *> *> *)suggestedSources
 {
+    // The list lives in Cyanide/manager/manager-sources.json, bundled into the
+    // app, so repositories can be added or reordered without touching code.
+    NSURL *jsonURL = [NSBundle.mainBundle URLForResource:@"manager-sources" withExtension:@"json"];
+    NSData *jsonData = jsonURL ? [NSData dataWithContentsOfURL:jsonURL options:0 error:NULL] : nil;
+    if (jsonData.length) {
+        id json = [NSJSONSerialization JSONObjectWithData:jsonData options:0 error:NULL];
+        NSArray *rawSources = nil;
+        if ([json isKindOfClass:NSDictionary.class]) {
+            id value = ((NSDictionary *)json)[@"sources"];
+            if ([value isKindOfClass:NSArray.class]) rawSources = value;
+        } else if ([json isKindOfClass:NSArray.class]) {
+            rawSources = json;
+        }
+        NSMutableArray<NSDictionary<NSString *, NSString *> *> *parsed = [NSMutableArray array];
+        for (id item in rawSources) {
+            if (![item isKindOfClass:NSDictionary.class]) continue;
+            NSString *name = CYTrimmed(item[@"name"]);
+            NSString *url = CYTrimmed(item[@"url"]);
+            if (name.length == 0 || url.length == 0) continue;
+            [parsed addObject:@{ @"name": name, @"url": url, @"note": CYTrimmed(item[@"note"]) }];
+        }
+        if (parsed.count) return [parsed copy];
+    }
+    // Fallback if the bundled JSON is missing or invalid.
     return @[
-        @{ @"name": @"Havoc",       @"url": @"https://havoc.app",               @"note": @"Large modern rootless repository" },
-        @{ @"name": @"Chariz",      @"url": @"https://repo.chariz.com",         @"note": @"Popular paid and free tweaks" },
-        @{ @"name": @"Packix",      @"url": @"https://repo.packix.com",         @"note": @"Archived marketplace archive" },
-        @{ @"name": @"Dynastic",    @"url": @"https://repo.dynastic.co",        @"note": @"Community repository" },
-        @{ @"name": @"Julio Verne", @"url": @"https://julioverne.github.io",    @"note": @"Prolific developer repository" },
-        @{ @"name": @"ichitaso",    @"url": @"https://cydia.ichitaso.com",      @"note": @"Developer repository" },
-        @{ @"name": @"AnthoPak",    @"url": @"https://repo.anthopak.dev",       @"note": @"Developer repository" },
-        @{ @"name": @"Sileo Repo",  @"url": @"https://repo.getsileo.app",       @"note": @"Sileo packages and libraries" },
+        @{ @"name": @"Wyrick's Repo", @"url": @"https://wyrickrepo.com",          @"note": @"Tweaks, utilities and jailbreak tools by Wyrick" },
+        @{ @"name": @"Havoc",         @"url": @"https://havoc.app",               @"note": @"Large modern rootless repository" },
+        @{ @"name": @"Chariz",        @"url": @"https://repo.chariz.com",         @"note": @"Popular paid and free tweaks" },
+        @{ @"name": @"Packix",        @"url": @"https://repo.packix.com",         @"note": @"Archived marketplace archive" },
+        @{ @"name": @"Dynastic",      @"url": @"https://repo.dynastic.co",        @"note": @"Community repository" },
+        @{ @"name": @"Julio Verne",   @"url": @"https://julioverne.github.io",    @"note": @"Prolific developer repository" },
+        @{ @"name": @"ichitaso",      @"url": @"https://cydia.ichitaso.com",      @"note": @"Developer repository" },
+        @{ @"name": @"AnthoPak",      @"url": @"https://repo.anthopak.dev",       @"note": @"Developer repository" },
+        @{ @"name": @"Sileo Repo",    @"url": @"https://repo.getsileo.app",       @"note": @"Sileo packages and libraries" },
+        @{ @"name": @"ElleKit",       @"url": @"https://ellekit.space",           @"note": @"ElleKit injection libraries and tools" },
     ];
 }
 

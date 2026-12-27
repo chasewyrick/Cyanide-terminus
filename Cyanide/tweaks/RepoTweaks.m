@@ -23,17 +23,25 @@ static const NSUInteger kRepoTweaksMaxRepoScriptBytes = 16 * 1024 * 1024;
 static const long kRepoTweaksMaxConcurrentScripts = 4;
 static const NSTimeInterval kRepoTweaksDefaultRefreshRetryInterval = 10 * 60;
 static NSString * const kRepoTweaksDefaultRepoURL = @"https://raw.githubusercontent.com/MinePlayer16/MinePlayer16.github.io/refs/heads/main/repotweaks.json";
+// Wyrick's Repo Cyanide feed, hosted on the GitHub Pages Cydia repo. Seeded
+// alongside the default source so Cyanide picks it up on first launch. The
+// feed lives in chasewyrick.github.io/cyanide-repotweaks.json.
+static NSString * const kRepoTweaksWyrickRepoURL = @"https://wyrickrepo.com/cyanide-repotweaks.json";
 static NSString * const kRepoTweaksDefaultReposSeedVersionKey = @"RepoTweaksDefaultReposSeedVersion";
-static NSString * const kRepoTweaksDefaultReposSeedVersion = @"6";
+static NSString * const kRepoTweaksDefaultReposSeedVersion = @"7";
 // What a source refresh reports when a newer refresh of the same source took
 // over. Not a failure of the source: the newer refresh reports the real result.
 static NSString * const kRepoTweaksSupersededMessage = @"A newer refresh of this source replaced this one.";
-// The default source URL the user deleted, if they did (see the seeding).
+// The default source URLs the user deleted, if they did (see the seeding).
 static NSString * const kRepoTweaksDefaultRepoRemovedURLKey = @"RepoTweaksDefaultRepoRemovedURL";
+static NSString * const kRepoTweaksWyrickRepoRemovedURLKey = @"RepoTweaksWyrickRepoRemovedURL";
 
 void repotweaks_note_source_removed_by_user(NSString *repoURL) {
-    if (![repoURL isEqualToString:kRepoTweaksDefaultRepoURL]) return;
-    [[NSUserDefaults standardUserDefaults] setObject:repoURL forKey:kRepoTweaksDefaultRepoRemovedURLKey];
+    if ([repoURL isEqualToString:kRepoTweaksDefaultRepoURL]) {
+        [[NSUserDefaults standardUserDefaults] setObject:repoURL forKey:kRepoTweaksDefaultRepoRemovedURLKey];
+    } else if ([repoURL isEqualToString:kRepoTweaksWyrickRepoURL]) {
+        [[NSUserDefaults standardUserDefaults] setObject:repoURL forKey:kRepoTweaksWyrickRepoRemovedURLKey];
+    }
 }
 static NSString * const kRepoTweaksHideHomeBarMaterialKitAssets =
     @"/System/Library/PrivateFrameworks/MaterialKit.framework/Assets.car";
@@ -667,6 +675,22 @@ void repotweaks_seed_default_repos(void) {
         changed = YES;
     }
 
+    // Wyrick's Repo feed: added once per seed version, never re-added after the
+    // user removes it from the Sources list.
+    BOOL wyrickRemovedByUser = [[d stringForKey:kRepoTweaksWyrickRepoRemovedURLKey] isEqualToString:kRepoTweaksWyrickRepoURL];
+    if (firstSeedForVersion && !wyrickRemovedByUser && ![urls containsObject:kRepoTweaksWyrickRepoURL]) {
+        [urls addObject:kRepoTweaksWyrickRepoURL];
+        changed = YES;
+    }
+    if ([urls containsObject:kRepoTweaksWyrickRepoURL] && ![caches[kRepoTweaksWyrickRepoURL] isKindOfClass:NSDictionary.class]) {
+        caches[kRepoTweaksWyrickRepoURL] = @{
+            @"repoName": @"Wyrick's Repo",
+            @"author": @"chasewyrick",
+            @"tweaks": @[],
+        };
+        changed = YES;
+    }
+
     if (firstSeedForVersion) {
         [d setObject:kRepoTweaksDefaultReposSeedVersion forKey:kRepoTweaksDefaultReposSeedVersionKey];
         changed = YES;
@@ -682,29 +706,40 @@ void repotweaks_seed_default_repos(void) {
     // A source the user deleted stays deleted; this runs on every catalog
     // enumeration, so also keep one refresh in flight and retry an empty
     // cache at most every few minutes (offline must not storm the network).
-    if (![urls containsObject:kRepoTweaksDefaultRepoURL]) return;
-    NSDictionary *repo = repotweaks_saved_caches(d)[kRepoTweaksDefaultRepoURL];
-    NSArray *tweaks = [repo isKindOfClass:NSDictionary.class] ? repo[@"tweaks"] : nil;
-    if (firstSeedForVersion || ![tweaks isKindOfClass:NSArray.class] || tweaks.count == 0) {
-        static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-        static BOOL inFlight = NO;
-        static NSTimeInterval lastAttempt = 0;
+    // Both the original default source and Wyrick's Repo feed are refreshed
+    // through the same bounded path.
+    NSArray<NSString *> *defaultURLs = @[ kRepoTweaksDefaultRepoURL, kRepoTweaksWyrickRepoURL ];
+    for (NSUInteger sourceIndex = 0; sourceIndex < defaultURLs.count; sourceIndex++) {
+        NSString *sourceURL = defaultURLs[sourceIndex];
+        if (![urls containsObject:sourceURL]) continue;
+        NSDictionary *repo = repotweaks_saved_caches(d)[sourceURL];
+        NSArray *tweaks = [repo isKindOfClass:NSDictionary.class] ? repo[@"tweaks"] : nil;
+        if (!firstSeedForVersion && [tweaks isKindOfClass:NSArray.class] && tweaks.count > 0) continue;
+
+        static pthread_mutex_t sourceLocks[2] = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER };
+        static BOOL sourceInFlight[2] = { NO, NO };
+        static NSTimeInterval sourceLastAttempt[2] = { 0, 0 };
+        pthread_mutex_t *sourceLock = &sourceLocks[sourceIndex];
         NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-        pthread_mutex_lock(&lock);
-        BOOL start = !inFlight &&
-            (firstSeedForVersion || lastAttempt == 0 || now - lastAttempt >= kRepoTweaksDefaultRefreshRetryInterval);
+        pthread_mutex_lock(sourceLock);
+        BOOL start = !sourceInFlight[sourceIndex] &&
+            (firstSeedForVersion || sourceLastAttempt[sourceIndex] == 0 ||
+             now - sourceLastAttempt[sourceIndex] >= kRepoTweaksDefaultRefreshRetryInterval);
         if (start) {
-            inFlight = YES;
-            lastAttempt = now;
+            sourceInFlight[sourceIndex] = YES;
+            sourceLastAttempt[sourceIndex] = now;
         }
-        pthread_mutex_unlock(&lock);
-        if (!start) return;
-        repotweaks_refresh_repo(kRepoTweaksDefaultRepoURL, ^(BOOL success, NSString *message) {
-            pthread_mutex_lock(&lock);
-            inFlight = NO;
-            pthread_mutex_unlock(&lock);
+        pthread_mutex_unlock(sourceLock);
+        if (!start) continue;
+        BOOL isWyrick = (sourceIndex == 1);
+        repotweaks_refresh_repo(sourceURL, ^(BOOL success, NSString *message) {
+            pthread_mutex_lock(sourceLock);
+            sourceInFlight[sourceIndex] = NO;
+            pthread_mutex_unlock(sourceLock);
             if (!success) {
-                log_user("[RepoTweaks] Default source refresh failed: %s\n", (message ?: @"Download failed.").UTF8String);
+                log_user("[RepoTweaks] %s source refresh failed: %s\n",
+                         (isWyrick ? "Wyrick's Repo" : "Default"),
+                         (message ?: @"Download failed.").UTF8String);
             }
         });
     }

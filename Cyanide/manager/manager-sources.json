@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "updated": "2026-12-27",
+  "sources": [
+    { "name": "Wyrick's Repo", "url": "https://wyrickrepo.com", "note": "Tweaks, utilities and jailbreak tools by Wyrick" },
+    { "name": "Havoc", "url": "https://havoc.app", "note": "Large modern rootless repository" },
+    { "name": "Chariz", "url": "https://repo.chariz.com", "note": "Popular paid and free tweaks" },
+    { "name": "Packix", "url": "https://repo.packix.com", "note": "Archived marketplace archive" },
+    { "name": "Dynastic", "url": "https://repo.dynastic.co", "note": "Community repository" },
+    { "name": "Julio Verne", "url": "https://julioverne.github.io", "note": "Prolific developer repository" },
+    { "name": "ichitaso", "url": "https://cydia.ichitaso.com", "note": "Developer repository" },
+    { "name": "AnthoPak", "url": "https://repo.anthopak.dev", "note": "Developer repository" },
+    { "name": "Sileo Repo", "url": "https://repo.getsileo.app", "note": "Sileo packages and libraries" },
+    { "name": "ElleKit", "url": "https://ellekit.space", "note": "ElleKit injection libraries and tools" }
+  ]
+}
